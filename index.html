@@ -14,7 +14,7 @@
     <meta property="og:description" content="Gestion des devis, factures, URSSAF et clients — ERP Conseil.">
     <meta property="og:type" content="website">
     <meta property="og:image" content="https://eric8740-stack.github.io/erp-conseil-app/assets/erp-conseil-logo-dark.png">
-    <link rel="stylesheet" href="css/app.css?v=pj1">
+    <link rel="stylesheet" href="css/app.css?v=cp1">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 </head>
@@ -317,7 +317,8 @@
                 <div class="total-line big"><span>Net à payer</span><strong id="doc-totalnet">0,00 €</strong></div>
             </div>
 
-            <label class="full">Note interne (optionnel)<textarea id="doc-notes" rows="2"></textarea></label>
+            <label class="full">Conditions particulières (imprimées sur le PDF)<textarea id="doc-conditions" rows="3" placeholder="Modalités de règlement, options, contreparties…"></textarea></label>
+            <label class="full">Note interne (optionnel, jamais imprimée)<textarea id="doc-notes" rows="2"></textarea></label>
 
             <h3 class="lines-title">Pièces jointes</h3>
             <div id="doc-att-list" class="att-list"></div>
@@ -422,7 +423,7 @@
 <div id="toast" class="toast"></div>
 
 <script src="js/vendor/qrcode.js?v=1.4.4"></script>
-<script src="js/files.js?v=pj1"></script>
-<script src="js/app.js?v=pj1"></script>
+<script src="js/files.js?v=cp1"></script>
+<script src="js/app.js?v=cp1"></script>
 </body>
 </html>

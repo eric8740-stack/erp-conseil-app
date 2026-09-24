@@ -320,6 +320,7 @@ function newDoc(type){
         objet:'',
         lines:[ {designation:'', qty:1, unit:'forfait', pu:0} ],
         notes:'',
+        conditions:'',
         attachments:[]
     };
     openDocModal();
@@ -374,6 +375,7 @@ function openDocModal(keepPending){
     $('#doc-deposit-wrap').style.display = isFac ? '' : 'none';
     $('#doc-objet').value    = editing.objet || '';
     $('#doc-notes').value    = editing.notes || '';
+    $('#doc-conditions').value = editing.conditions || '';
     $('#doc-tvanote').textContent = DB.settings.tva;
 
     // statut
@@ -448,6 +450,7 @@ function collectDoc(){
     editing.clientId = $('#doc-client').value;
     editing.objet    = $('#doc-objet').value.trim();
     editing.notes    = $('#doc-notes').value;
+    editing.conditions = $('#doc-conditions').value;
     if(editing.type==='facture'){
         editing.dueDate  = $('#doc-echeance').value;
         editing.paidDate = $('#doc-status').value==='payee' ? ($('#doc-paid').value||todayISO()) : '';
@@ -556,7 +559,7 @@ async function convertToFacture(){
         date: todayISO(), validity:'',
         dueDate: addDaysISO(todayISO(), DB.settings.paydays), paidDate:'',
         clientId: editing.clientId,
-        lines: structuredClone(editing.lines), notes: editing.notes,
+        lines: structuredClone(editing.lines), notes: editing.notes, conditions: editing.conditions || '',
         sourceDevis: editing.number, attachments: []
     };
     try{ fac.attachments = await ERPFiles.copy((editing.attachments||[]).map(a=>a.id), fac.id); }
@@ -799,6 +802,8 @@ function printDoc(){
             </table>
             <div class="doc-tva">${esc(s.tva)}</div>
         </div>
+
+        ${(editing.conditions||'').trim() ? `<div class="doc-particulieres"><h4>Conditions particulières</h4><p>${esc(editing.conditions.trim()).replace(/\n/g,'<br>')}</p></div>` : ''}
 
         ${(editing.attachments||[]).length ? `<div class="doc-joints"><span class="do-label">Documents joints :</span> ${editing.attachments.map(a=>esc(a.name)).join(', ')}</div>` : ''}
 
