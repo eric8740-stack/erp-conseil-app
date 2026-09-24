@@ -297,6 +297,8 @@ th.amount{text-align:right}
 /* Objet */
 .doc-objet{font-size:12px;color:#222;margin-bottom:9px;padding:7px 12px;background:#f7f7fa;border-left:3px solid #0D9488;border-radius:4px}
 .doc-objet .do-label{font-weight:700}
+.doc-joints{font-size:11px;color:#444;margin:4px 0 9px}
+.doc-joints .do-label{font-weight:700}
 
 /* Tableau des lignes — largeurs fixes, montants insécables */
 table.doc-table{width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:9px}
@@ -384,3 +386,10 @@ table.doc-table tbody tr:nth-child(even){background:#f8f8fb}
 .dd-val{color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere}
 .dd-val .badge{margin:0 4px 4px 0}
 @media(max-width:560px){ .dd-row{grid-template-columns:1fr;gap:2px} }
+
+/* pièces jointes (modale document) */
+.att-list{display:flex;flex-direction:column;gap:6px;margin:6px 0 8px}
+.att-row{display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--border,#e2e2e8);border-radius:8px}
+.att-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-size{font-size:12px;opacity:.7;white-space:nowrap}
+.att-empty,.att-hint{font-size:12px;opacity:.7;margin:4px 0}

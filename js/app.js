@@ -228,9 +228,16 @@ function relanceEmail(id){
     if(s.iban) lines.push('Règlement par virement — IBAN : ' + s.iban + '.');
     lines.push('', "Si votre règlement s'est croisé avec ce message, merci de ne pas en tenir compte.",
         '', 'Bien cordialement,', s.owner||'', 'ERP Conseil — ' + (s.phone||''));
-    window.location.href = 'mailto:' + email
+    const atts = f.attachments || [];
+    if(atts.length) lines.push('', 'Documents joints :', ...atts.map(a=> '- ' + a.name));
+    const mailto = 'mailto:' + email
         + '?subject=' + encodeURIComponent('Relance — Facture ' + f.number + ' — ERP Conseil')
         + '&body=' + encodeURIComponent(lines.join('\r\n'));
+    if(!atts.length){ window.location.href = mailto; return; }
+    downloadAttachments(atts).then(()=>{
+        setTimeout(()=>{ window.location.href = mailto; }, 400);
+        toast('Glissez les pièces téléchargées dans votre e-mail (PDF de la facture : ouvrez-la → « Aperçu / PDF »).', 'ok');
+    });
 }
 const kpi = (label,val,sub) => `<div class="kpi"><div class="kpi-label">${label}</div><div class="kpi-value">${val}</div><div class="kpi-sub">${esc(sub)}</div></div>`;
 
@@ -297,6 +304,8 @@ function renderDocList(type){
    ============================================================ */
 let editing = null;          // doc en cours d'édition
 let pendingNumberKey = null; // pour ne consommer le compteur qu'à l'enregistrement
+let attPending = [];          // pièces ajoutées, écrites dans IndexedDB à l'enregistrement : {id, file} ou {id, src}
+let attRemoved = new Set();   // pièces retirées, effacées à l'enregistrement (Annuler = rien n'est perdu)
 
 function newDoc(type){
     const { number, key, n } = nextNumber(type);
@@ -310,7 +319,8 @@ function newDoc(type){
         clientId: DB.clients[0]?.id || '',
         objet:'',
         lines:[ {designation:'', qty:1, unit:'forfait', pu:0} ],
-        notes:''
+        notes:'',
+        attachments:[]
     };
     openDocModal();
 }
@@ -325,9 +335,16 @@ function duplicateDoc(){
     collectDoc();
     const { number, key, n } = nextNumber(editing.type);
     pendingNumberKey = { key, n };
+    const pendingFiles = new Map(attPending.filter(p=>p.file).map(p=>[p.id, p.file]));
     editing = structuredClone(editing);
     editing.id = null;
     editing.number = number;
+    attPending = []; attRemoved = new Set();
+    editing.attachments = (editing.attachments||[]).map(a=>{
+        const id = ERPFiles.newId();
+        attPending.push(pendingFiles.has(a.id) ? { id, file:pendingFiles.get(a.id) } : { id, src:a.id });
+        return { ...a, id };
+    });
     editing.status = 'brouillon';
     editing.date = todayISO();
     if(editing.type==='facture'){
@@ -335,11 +352,14 @@ function duplicateDoc(){
         editing.paidDate = ''; editing.serviceDate = '';
     }
     delete editing.sourceDevis;
-    openDocModal();
+    openDocModal(true);
     toast('Copie créée (' + number + ') — pensez à Enregistrer', 'ok');
 }
-function openDocModal(){
+function openDocModal(keepPending){
     const isFac = editing.type==='facture';
+    editing.attachments = editing.attachments || [];
+    if(!keepPending){ attPending = []; attRemoved = new Set(); }
+    renderAttachments();
     $('#docModalTitle').textContent = (isFac?'Facture ':'Devis ') + editing.number;
     $('#doc-number').value   = editing.number;
     $('#doc-date').value     = editing.date;
@@ -435,18 +455,20 @@ function collectDoc(){
         editing.deposit  = Math.max(0, Number($('#doc-deposit').value)||0);
     }
 }
-function saveDoc(){
+async function saveDoc(){
     collectDoc();
     if(editing.clientId === '__new'){ toast('Choisissez ou créez un client d’abord.', 'err'); return; }
     if(!editing.clientId){ toast('Sélectionnez un client.', 'err'); return; }
     editing.lines = editing.lines.filter(l=> (l.designation||'').trim() !== '');
     if(!editing.lines.length){ toast('Ajoutez au moins une ligne.', 'err'); return; }
 
-    if(editing.id){
+    const isNew = !editing.id;
+    if(isNew) editing.id = uid('doc');
+    if(!await flushAttachments(editing)){ if(isNew) editing.id = null; return; }
+    if(!isNew){
         const idx = DB.documents.findIndex(d=>d.id===editing.id);
         DB.documents[idx] = editing;
     }else{
-        editing.id = uid('doc');
         DB.documents.push(editing);
         if(pendingNumberKey) commitNumber(pendingNumberKey.key, pendingNumberKey.n);
     }
@@ -515,15 +537,18 @@ function purgeDoc(id){
     if(!doc) return;
     if(!confirm(`Supprimer définitivement ${doc.number} ?\nCette action est irréversible.`)) return;
     DB.trash = DB.trash.filter(d=>d.id!==id);
+    ERPFiles.removeByDoc(id).catch(e=> console.warn('pièces jointes non effacées', e));
     save(); renderTrash(); toast('Supprimé définitivement');
 }
 function emptyTrash(){
     if(!(DB.trash||[]).length) return;
     if(!confirm(`Vider la corbeille (${DB.trash.length} élément·s) ?\nCette action est irréversible.`)) return;
+    DB.trash.forEach(d=> ERPFiles.removeByDoc(d.id).catch(e=> console.warn('pièces jointes non effacées', e)));
     DB.trash = []; save(); renderTrash(); toast('Corbeille vidée');
 }
-function convertToFacture(){
+async function convertToFacture(){
     collectDoc();
+    if(!await flushAttachments(editing)) return;
     const { number, key, n } = nextNumber('facture');
     commitNumber(key, n);
     const fac = {
@@ -532,8 +557,10 @@ function convertToFacture(){
         dueDate: addDaysISO(todayISO(), DB.settings.paydays), paidDate:'',
         clientId: editing.clientId,
         lines: structuredClone(editing.lines), notes: editing.notes,
-        sourceDevis: editing.number
+        sourceDevis: editing.number, attachments: []
     };
+    try{ fac.attachments = await ERPFiles.copy((editing.attachments||[]).map(a=>a.id), fac.id); }
+    catch(e){ toast('Pièces jointes non copiées sur la facture : ' + (e.message||e), 'err'); }
     DB.documents.push(fac);
     // marquer le devis accepté
     if(editing.id){
@@ -581,15 +608,93 @@ function sendDocEmail(){
     if(!isFac && editing.validity) lines.push('Ce devis est valable ' + editing.validity + '.');
     if(editing.objet)             lines.push('Objet : ' + editing.objet);
     if(s.iban)                    lines.push('Règlement par virement — IBAN : ' + s.iban + '.');
+    const atts = editing.attachments || [];
+    if(atts.length) lines.push('', 'Documents joints :', ...atts.map(a=> '- ' + a.name));
     lines.push('', 'Je reste à votre disposition.', '', 'Bien cordialement,', s.owner||'', 'ERP Conseil — ' + (s.phone||''));
     const body = lines.join('\r\n');   // \r\n → %0D%0A après encodage
 
     const subject = (isFac?'Facture ':'Devis ') + editing.number + ' — ERP Conseil';
-    window.location.href = 'mailto:' + email
+    const mailto = 'mailto:' + email
         + '?subject=' + encodeURIComponent(subject)
         + '&body='    + encodeURIComponent(body);
+    const pending = new Map(attPending.filter(p=>p.file).map(p=>[p.id, p.file]));
 
-    toast('Pensez à joindre le PDF : bouton « Aperçu / PDF » → Enregistrer au format PDF, puis glissez-le dans l\'email.', 'ok');
+    // un mailto ne porte pas de pièce jointe : on prépare les fichiers, Eric les glisse dans l'e-mail.
+    // 1) PDF du document (dialogue d'impression → « Enregistrer au format PDF »), 2) pièces, 3) e-mail.
+    window.addEventListener('afterprint', async ()=>{
+        await downloadAttachments(atts, pending);
+        setTimeout(()=>{ window.location.href = mailto; }, 400);
+        toast('Glissez les fichiers téléchargés dans votre e-mail (le PDF du document et ' +
+              (atts.length ? atts.length + ' pièce' + (atts.length>1?'s':'') + ' jointe' + (atts.length>1?'s':'') : 'aucune pièce jointe') + ').', 'ok');
+    }, {once:true});
+    printDoc();
+}
+async function downloadAttachments(atts, pending){
+    for(const a of atts){
+        try{
+            const blob = (pending && pending.get(a.id)) || await ERPFiles.get(a.id);
+            if(blob) ERPFiles.download(blob, a.name); else toast('Pièce introuvable : ' + a.name, 'err');
+        }catch(e){ toast('Pièce illisible : ' + a.name, 'err'); }
+        await new Promise(r=> setTimeout(r, 250)); // les navigateurs bloquent des téléchargements trop rapprochés
+    }
+}
+
+/* ============================================================
+   PIÈCES JOINTES (IndexedDB via js/files.js)
+   ============================================================ */
+function renderAttachments(){
+    const box = $('#doc-att-list'); if(!box) return;
+    const atts = editing.attachments || [];
+    box.innerHTML = atts.length ? atts.map(a=>`
+        <div class="att-row" data-id="${esc(a.id)}">
+            <span class="att-name" title="${esc(a.name)}">📎 ${esc(a.name)}</span>
+            <span class="att-size">${ERPFiles.fmtSize(a.size||0)}</span>
+            <button class="btn btn-outline btn-sm" data-att-dl>Télécharger</button>
+            <button class="btn btn-ghost-danger btn-sm" data-att-rm>Retirer</button>
+        </div>`).join('') : '<p class="att-empty">Aucune pièce jointe.</p>';
+    box.querySelectorAll('[data-att-dl]').forEach(b=> b.onclick = async ()=>{
+        const id = b.closest('.att-row').dataset.id, a = atts.find(x=>x.id===id);
+        const p = attPending.find(x=>x.id===id);
+        try{
+            const blob = p ? (p.file || await ERPFiles.get(p.src)) : await ERPFiles.get(id);
+            if(blob) ERPFiles.download(blob, a.name); else toast('Pièce introuvable.', 'err');
+        }catch(e){ toast('Pièce illisible : ' + (e.message||e), 'err'); }
+    });
+    box.querySelectorAll('[data-att-rm]').forEach(b=> b.onclick = ()=>{
+        const id = b.closest('.att-row').dataset.id;
+        editing.attachments = atts.filter(x=>x.id!==id);
+        const i = attPending.findIndex(x=>x.id===id);
+        if(i>=0) attPending.splice(i,1); else attRemoved.add(id);
+        renderAttachments();
+    });
+}
+function addAttachments(files){
+    editing.attachments = editing.attachments || [];
+    for(const f of files){
+        const err = ERPFiles.check(f, editing.attachments.length);
+        if(err){ toast(err, 'err'); continue; }
+        const id = ERPFiles.newId();
+        editing.attachments.push({ id, name:f.name, size:f.size, type:f.type||'' });
+        attPending.push({ id, file:f });
+    }
+    renderAttachments();
+}
+/* Écrit les pièces en attente et efface les retirées. false = échec, rien n'est enregistré. */
+async function flushAttachments(doc){
+    try{
+        for(const p of attPending){
+            const blob = p.file || await ERPFiles.get(p.src);
+            if(!blob) throw new Error('pièce source introuvable');
+            const a = (doc.attachments||[]).find(x=>x.id===p.id) || {};
+            await ERPFiles.put(doc.id, new File([blob], a.name || blob.name || 'piece', { type: a.type || blob.type || '' }), p.id);
+        }
+        for(const id of attRemoved) await ERPFiles.remove(id);
+        attPending = []; attRemoved = new Set();
+        return true;
+    }catch(e){
+        toast('Pièces jointes non enregistrées : ' + (e.message||e) + '. Rien n\'a été modifié.', 'err');
+        return false;
+    }
 }
 
 /* ============================================================
@@ -694,6 +799,8 @@ function printDoc(){
             </table>
             <div class="doc-tva">${esc(s.tva)}</div>
         </div>
+
+        ${(editing.attachments||[]).length ? `<div class="doc-joints"><span class="do-label">Documents joints :</span> ${editing.attachments.map(a=>esc(a.name)).join(', ')}</div>` : ''}
 
         <div class="doc-conditions">
             <h4>Conditions de règlement</h4>
@@ -1613,10 +1720,14 @@ function refreshBrand(){
 }
 
 /* ---------- Export / Import / Reset ---------- */
-function exportData(){
+async function exportData(){
     DB.settings.lastExport = todayISO();
     save(true); // quiet : l'export doit aboutir même si le stockage est plein
-    const blob = new Blob([JSON.stringify(DB,null,2)],{type:'application/json'});
+    let attachments = [];
+    try{ attachments = await ERPFiles.exportAll(); }
+    catch(e){ if(!confirm('Les pièces jointes ne peuvent pas être lues (' + (e.message||e) + ').\nExporter quand même les données, sans les pièces ?')) return; }
+    const blob = new Blob([JSON.stringify(attachments.length ? { ...DB, attachments } : DB, null, 2)],{type:'application/json'});
+    if(blob.size > 20*1024*1024) toast('Sauvegarde volumineuse (' + ERPFiles.fmtSize(blob.size) + ') à cause des pièces jointes.', 'err');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `erp-conseil-sauvegarde-${todayISO()}.json`;
@@ -1630,11 +1741,17 @@ function importData(file){
             const data = JSON.parse(r.result);
             if(!data.settings || !Array.isArray(data.documents)) throw 0;
             if(!confirm('Remplacer toutes les données actuelles par cette sauvegarde ?')) return;
+            const atts = Array.isArray(data.attachments) ? data.attachments : [];
+            delete data.attachments;   // les fichiers vont dans IndexedDB, jamais dans localStorage
             DB = data;
             DB.settings = Object.assign({}, DEFAULTS.settings, DB.settings);
             DB.settings.counters = DB.settings.counters||{};
             DB.trash = DB.trash||[];
-            save(); refreshBrand(); showView('dashboard'); toast('Sauvegarde importée', 'ok');
+            save(); refreshBrand(); showView('dashboard');
+            const ids = new Set((DB.documents||[]).concat(DB.trash||[]).map(d=>d.id));
+            ERPFiles.keepOnly(ids).then(()=> ERPFiles.importAll(atts))
+                .then(n=> toast('Sauvegarde importée' + (n ? ' (' + n + ' pièce' + (n>1?'s':'') + ' jointe' + (n>1?'s':'') + ')' : ''), 'ok'))
+                .catch(e=> toast('Données importées, mais pièces jointes non restaurées : ' + (e.message||e), 'err'));
         }catch(e){ toast('Fichier invalide.', 'err'); }
     };
     r.readAsText(file);
@@ -1642,6 +1759,7 @@ function importData(file){
 function resetData(){
     if(!confirm('Tout réinitialiser ? Cette action est irréversible (pensez à exporter une sauvegarde avant).')) return;
     DB = structuredClone(DEFAULTS); save(); refreshBrand(); showView('dashboard'); toast('Données réinitialisées');
+    ERPFiles.clear().catch(e=> console.warn('pièces jointes non effacées', e));
 }
 
 /* ============================================================
@@ -1687,6 +1805,8 @@ function init(){
     $('#printDoc').onclick  = printDoc;
     $('#sendDocEmail').onclick = sendDocEmail;
     $('#convertDoc').onclick= convertToFacture;
+    $('#addAttachment').onclick = ()=> $('#attFile').click();
+    $('#attFile').onchange = e=>{ addAttachments([...e.target.files]); e.target.value=''; };
     $('#reviewLinkDoc').onclick = ()=> openReviewModal(editing.clientId, editing.number||'');
     $('#doc-client').onchange = e=>{ if(e.target.value==='__new'){ newClient(true);} else { editing.clientId=e.target.value; } updateSendDocBtn(); };
     $('#doc-deposit').oninput = ()=>{ editing.deposit = Math.max(0, Number($('#doc-deposit').value)||0); updateTotals(); };

@@ -14,7 +14,7 @@
     <meta property="og:description" content="Gestion des devis, factures, URSSAF et clients — ERP Conseil.">
     <meta property="og:type" content="website">
     <meta property="og:image" content="https://eric8740-stack.github.io/erp-conseil-app/assets/erp-conseil-logo-dark.png">
-    <link rel="stylesheet" href="css/app.css?v=urssaf-cd">
+    <link rel="stylesheet" href="css/app.css?v=pj1">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 </head>
@@ -318,6 +318,12 @@
             </div>
 
             <label class="full">Note interne (optionnel)<textarea id="doc-notes" rows="2"></textarea></label>
+
+            <h3 class="lines-title">Pièces jointes</h3>
+            <div id="doc-att-list" class="att-list"></div>
+            <button class="btn btn-outline btn-sm" id="addAttachment">+ Ajouter un fichier</button>
+            <input type="file" id="attFile" multiple hidden accept=".pdf,image/*,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            <p class="att-hint">PDF, image, Word ou Excel — 8 Mo max par fichier, 10 par document. Envoyés avec le document (bouton « Envoyer au client »).</p>
         </div>
         <div class="modal-foot">
             <button class="btn btn-ghost-danger" id="deleteDoc" hidden>Supprimer</button>
@@ -416,6 +422,7 @@
 <div id="toast" class="toast"></div>
 
 <script src="js/vendor/qrcode.js?v=1.4.4"></script>
-<script src="js/app.js?v=urssaf-cd"></script>
+<script src="js/files.js?v=pj1"></script>
+<script src="js/app.js?v=pj1"></script>
 </body>
 </html>
