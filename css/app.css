@@ -154,12 +154,20 @@ th.amount{text-align:right}
 .lines-head,.line-row{display:grid;grid-template-columns:1fr 70px 90px 110px 110px 36px;gap:10px;align-items:center}
 .lines-head{font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);font-weight:700;padding:0 2px}
 .line-row{margin-bottom:8px}
+/* présentation au forfait : heures sans prix */
+.modal-overlay:not(.is-forfait) .only-forfait,.is-forfait .only-lignes,
+.is-forfait .line-row [data-f="pu"],.is-forfait .line-row .line-total{display:none}
+.is-forfait .lines-head,.is-forfait .line-row{grid-template-columns:1fr 70px 90px 36px}
+.line-row.line-section,.is-forfait .line-row.line-section{grid-template-columns:1fr 36px}
+.line-row.line-section .line-desc{font-weight:700;grid-column:auto}
+@media(max-width:880px){.is-forfait .line-row:not(.line-section){grid-template-columns:1fr 1fr}}
 .line-row .line-total{font-weight:700;text-align:right;font-variant-numeric:tabular-nums;font-size:.88rem}
 .line-del{background:none;border:1px solid var(--border);color:var(--text-muted);border-radius:8px;height:38px}
 .line-del:hover{border-color:var(--red);color:var(--red)}
 .totals{margin-top:18px;padding-top:16px;border-top:1px solid var(--border);display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .tva-note{font-size:.8rem;color:var(--text-muted);align-self:flex-end;font-style:italic}
 .total-line{display:flex;gap:30px;justify-content:space-between;min-width:280px;font-size:.92rem}
+.total-line[hidden]{display:none}
 .total-line.big{font-size:1.15rem;font-weight:800;padding-top:8px;border-top:1px dashed var(--border);margin-top:4px}
 .total-line.big strong{background:var(--gradient);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
 
@@ -353,6 +361,34 @@ table.doc-table tbody tr:nth-child(even){background:#f8f8fb}
 .doc-sign .ds-line{margin-top:24px;border-top:1px solid #bbb}
 
 /* Pied de page légal, centré */
+table.doc-table tbody tr.step td{background:#eef8f6;font-weight:700;color:#0E2A27}
+/* document au forfait : plus serré, pour tenir sur une page */
+.doc-forfait table.doc-table col.c-time{width:20%}
+@page forfait{size:A4;margin:8mm 10mm}
+.doc-forfait{page:forfait}
+.doc-forfait .doc-band{margin-bottom:12px}
+.doc-forfait .doc-logo{max-height:58px}
+.doc-forfait .doc-foot{padding-top:6px;line-height:1.35}
+.doc-forfait .doc-party{padding:7px 14px}
+.doc-forfait table.doc-table td{padding:1px 10px;font-size:11px;line-height:1.4}
+.doc-forfait table.doc-table tbody tr:nth-child(even):not(.step){background:none}
+.doc-forfait .doc-totals{flex-direction:row-reverse;justify-content:space-between;align-items:center}
+.doc-forfait .doc-totals table{min-width:340px}
+.doc-forfait .doc-tva{margin-top:0}
+/* conditions à gauche, accord du client à droite */
+.doc-forfait .doc-bas{display:flex;gap:18px;align-items:flex-start;break-inside:avoid;page-break-inside:avoid}
+.doc-forfait .doc-bas > div:first-child{flex:1}
+.doc-forfait .doc-particulieres{margin-top:0;margin-bottom:6px}
+.doc-forfait .doc-particulieres p{line-height:1.35}
+.doc-forfait .doc-joints{font-size:10px;margin:0 0 6px}
+.doc-forfait .doc-conditions{border-top:none;padding-top:0}
+.doc-forfait .doc-sign{flex:0 0 42%;margin-bottom:8px}
+.doc-forfait .doc-conditions{margin-bottom:6px}
+.doc-forfait .doc-sign .ds-fields{display:block;line-height:2.1;margin-top:8px}
+.doc-forfait .doc-sign .ds-fields span{display:block}
+.doc-forfait .doc-paytext{font-size:11px;color:#222}
+.doc-forfait .doc-sign .ds-line{margin-top:34px}
+
 .doc-foot{border-top:1px solid #e5e5e5;padding-top:9px;font-size:9px;color:#999;text-align:center}
 
 /* ===================== Satisfaction ===================== */

@@ -14,7 +14,7 @@
     <meta property="og:description" content="Gestion des devis, factures, URSSAF et clients — ERP Conseil.">
     <meta property="og:type" content="website">
     <meta property="og:image" content="https://eric8740-stack.github.io/erp-conseil-app/assets/erp-conseil-logo-dark.png">
-    <link rel="stylesheet" href="css/app.css?v=cp1">
+    <link rel="stylesheet" href="css/app.css?v=ff2">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 </head>
@@ -262,10 +262,10 @@
 
         <div class="card danger-card">
             <div class="card-head"><h2>Sauvegarde des données</h2></div>
-            <p class="muted">Vos données sont stockées dans ce navigateur. Exportez régulièrement un fichier de sauvegarde.</p>
+            <p class="muted">Vos données sont stockées dans ce navigateur. Exportez régulièrement un fichier de sauvegarde. À l'import, une sauvegarde remplace tout ; un fichier d'ajout (un client et ses documents) complète vos données.</p>
             <div class="settings-actions">
                 <button class="btn btn-outline" id="exportData">⭳ Exporter une sauvegarde</button>
-                <button class="btn btn-outline" id="importData">⭱ Importer une sauvegarde</button>
+                <button class="btn btn-outline" id="importData">⭱ Importer un fichier</button>
                 <input type="file" id="importFile" accept="application/json" hidden>
                 <button class="btn btn-ghost-danger" id="resetData">Tout réinitialiser</button>
             </div>
@@ -301,23 +301,39 @@
                 </label>
             </div>
 
+            <label class="full">À l'attention de (facultatif, remplace le contact du client sur le PDF)<input id="doc-attention" type="text" placeholder="Prénom Nom, fonction"></label>
+
             <label class="full">Objet<input id="doc-objet" type="text" placeholder="Objet du document (visible sur le PDF)"></label>
+
+            <div class="form-grid">
+                <label>Présentation des prix
+                    <select id="doc-pricing">
+                        <option value="lignes">Un prix par ligne</option>
+                        <option value="forfait">Forfait global (heures sans prix)</option>
+                    </select>
+                </label>
+                <label class="only-forfait">Prix du forfait (€ HT)<input id="doc-forfait" type="number" min="0" step="0.01" placeholder="0"></label>
+                <label class="full only-forfait">Texte à côté du prix<input id="doc-forfait-label" type="text" placeholder="Prix forfaitaire"></label>
+            </div>
 
             <h3 class="lines-title">Lignes de prestation</h3>
             <div class="lines-head">
-                <span>Désignation</span><span>Qté</span><span>Unité</span><span>P.U. HT</span><span>Total</span><span></span>
+                <span>Désignation</span><span>Qté</span><span>Unité</span><span class="only-lignes">P.U. HT</span><span class="only-lignes">Total</span><span></span>
             </div>
             <div id="doc-lines"></div>
             <button class="btn btn-outline btn-sm" id="addLine">+ Ajouter une ligne</button>
+            <button class="btn btn-outline btn-sm" id="addSection">+ Ajouter un titre d'étape</button>
 
             <div class="totals">
                 <div class="tva-note" id="doc-tvanote"></div>
+                <div class="total-line only-forfait"><span>Temps total estimé</span><strong id="doc-hours">0 h</strong></div>
                 <div class="total-line"><span>Total HT</span><strong id="doc-totalht">0,00 €</strong></div>
                 <div class="total-line" id="doc-acompte-line" hidden><span>Acompte déjà facturé</span><strong id="doc-acompte">0,00 €</strong></div>
                 <div class="total-line big"><span>Net à payer</span><strong id="doc-totalnet">0,00 €</strong></div>
             </div>
 
             <label class="full">Conditions particulières (imprimées sur le PDF)<textarea id="doc-conditions" rows="3" placeholder="Modalités de règlement, options, contreparties…"></textarea></label>
+            <label class="full" id="doc-paytext-wrap">Paiement : phrase propre à ce devis (si elle est remplie, elle remplace les conditions des Réglages, les pénalités et l'IBAN)<textarea id="doc-paytext" rows="2" placeholder="Vide = conditions des Réglages"></textarea></label>
             <label class="full">Note interne (optionnel, jamais imprimée)<textarea id="doc-notes" rows="2"></textarea></label>
 
             <h3 class="lines-title">Pièces jointes</h3>
@@ -424,6 +440,6 @@
 
 <script src="js/vendor/qrcode.js?v=1.4.4"></script>
 <script src="js/files.js?v=cp1"></script>
-<script src="js/app.js?v=cp1"></script>
+<script src="js/app.js?v=ff2"></script>
 </body>
 </html>
