@@ -98,7 +98,20 @@ const todayISO = () => new Date().toISOString().slice(0,10);
 function frDate(iso){ if(!iso) return ''; const [y,m,d]=iso.split('-'); return `${d}/${m}/${y}`; }
 function esc(s){ return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 const clientById = id => DB.clients.find(c => c.id === id);
-function docLinesTotal(doc){ return (doc.lines||[]).reduce((s,l)=> s + (Number(l.qty)||0)*(Number(l.pu)||0), 0); }
+/* Deux présentations : prix par ligne (défaut) ou forfait global (doc.pricing === 'forfait'),
+   où les lignes portent des heures sans prix et où seul doc.forfait compte. */
+const isForfait = doc => doc.pricing === 'forfait';
+const FORFAIT_LABEL = 'Prix forfaitaire';
+const FORFAIT_PAYTEXT = 'Facture à la livraison payable à 30 jours.';
+const isHour = l => /^(h|heures?)$/i.test(String(l.unit||'').trim());
+const numFr = n => (Number(n)||0).toLocaleString('fr-FR',{maximumFractionDigits:2});
+/* Temps d'une étape (lignes qui suivent un titre) ou du document entier ; seules les heures s'additionnent. */
+function hoursOf(lines){ return lines.filter(l=> !l.section && isHour(l)).reduce((s,l)=> s + (Number(l.qty)||0), 0); }
+function stepHours(lines, i){
+    const next = lines.findIndex((l,k)=> k>i && l.section);
+    return hoursOf(lines.slice(i+1, next<0 ? undefined : next));
+}
+function docLinesTotal(doc){ if(isForfait(doc)) return Number(doc.forfait)||0; return (doc.lines||[]).reduce((s,l)=> s + (Number(l.qty)||0)*(Number(l.pu)||0), 0); }
 /* Net à payer : total des lignes − acompte déjà facturé (facture uniquement).
    Utilisé partout (CA, URSSAF, relances, QR) pour ne jamais compter deux fois
    un acompte facturé séparément. */
@@ -376,7 +389,13 @@ function openDocModal(keepPending){
     $('#doc-objet').value    = editing.objet || '';
     $('#doc-notes').value    = editing.notes || '';
     $('#doc-conditions').value = editing.conditions || '';
+    $('#doc-attention').value = editing.attention || '';
     $('#doc-tvanote').textContent = DB.settings.tva;
+    $('#doc-pricing').value       = isForfait(editing) ? 'forfait' : 'lignes';
+    $('#doc-forfait').value       = editing.forfait || '';
+    $('#doc-forfait-label').value = editing.forfaitLabel || '';
+    $('#doc-paytext').value       = editing.paytext || '';
+    $('#doc-paytext-wrap').style.display = isFac ? 'none' : '';
 
     // statut
     const statuses = isFac ? FACTURE_STATUS : DEVIS_STATUS;
@@ -408,9 +427,26 @@ function fillClientSelect(sel, current){
     sel.value = current || (DB.clients[0]?.id||'__new');
 }
 
+function blankLine(){ return { designation:'', qty:1, unit: isForfait(editing) ? 'h' : 'forfait', pu:0 }; }
+function setPricing(mode){
+    editing.pricing = mode;
+    if(mode==='forfait'){
+        // ligne vierge d'un nouveau document : on passe à l'heure, sans toucher aux lignes déjà remplies
+        editing.lines.forEach(l=>{ if(!l.section && !(l.designation||'').trim() && !(Number(l.pu)||0)) l.unit = 'h'; });
+        if(!$('#doc-forfait-label').value.trim()) $('#doc-forfait-label').value = FORFAIT_LABEL;
+        if(editing.type==='devis' && !$('#doc-paytext').value.trim()) $('#doc-paytext').value = FORFAIT_PAYTEXT;
+    }else if($('#doc-paytext').value.trim() === FORFAIT_PAYTEXT) $('#doc-paytext').value = '';
+    renderLines();
+}
 function renderLines(){
     const wrap = $('#doc-lines');
-    wrap.innerHTML = editing.lines.map((l,i)=>`
+    const forfait = isForfait(editing);
+    $('#docModal').classList.toggle('is-forfait', forfait);
+    wrap.innerHTML = editing.lines.map((l,i)=> l.section ? `
+        <div class="line-row line-section" data-i="${i}">
+            <input class="line-desc" data-f="designation" value="${esc(l.designation)}" placeholder="Titre de l'étape">
+            <button class="line-del" title="Supprimer">✕</button>
+        </div>` : `
         <div class="line-row" data-i="${i}">
             <input class="line-desc" data-f="designation" value="${esc(l.designation)}" placeholder="Désignation de la prestation">
             <input data-f="qty"  type="number" min="0" step="0.5" value="${l.qty}">
@@ -423,12 +459,13 @@ function renderLines(){
         const i = +row.dataset.i;
         $$('input', row).forEach(inp=> inp.oninput = ()=>{
             editing.lines[i][inp.dataset.f] = inp.value;
-            row.querySelector('.line-total').textContent = euro((Number(editing.lines[i].qty)||0)*(Number(editing.lines[i].pu)||0));
+            const tot = row.querySelector('.line-total');
+            if(tot) tot.textContent = euro((Number(editing.lines[i].qty)||0)*(Number(editing.lines[i].pu)||0));
             updateTotals();
         });
         row.querySelector('.line-del').onclick = ()=>{
             editing.lines.splice(i,1);
-            if(!editing.lines.length) editing.lines.push({designation:'',qty:1,unit:'forfait',pu:0});
+            if(!editing.lines.length) editing.lines.push(blankLine());
             renderLines(); updateTotals();
         };
     });
@@ -438,6 +475,7 @@ function updateTotals(){
     const lt  = docLinesTotal(editing);
     const dep = editing.type==='facture' ? (Number(editing.deposit)||0) : 0;
     $('#doc-totalht').textContent  = euro(lt);
+    $('#doc-hours').textContent    = numFr(hoursOf(editing.lines)) + ' h';
     $('#doc-acompte-line').hidden  = !(dep > 0);
     $('#doc-acompte').textContent  = '− ' + euro(dep);
     $('#doc-totalnet').textContent = euro(lt - dep);
@@ -451,6 +489,11 @@ function collectDoc(){
     editing.objet    = $('#doc-objet').value.trim();
     editing.notes    = $('#doc-notes').value;
     editing.conditions = $('#doc-conditions').value;
+    editing.attention = $('#doc-attention').value.trim();
+    editing.pricing  = $('#doc-pricing').value;
+    editing.forfait  = Math.max(0, Number($('#doc-forfait').value)||0);
+    editing.forfaitLabel = $('#doc-forfait-label').value.trim();
+    editing.paytext  = editing.type==='devis' ? $('#doc-paytext').value.trim() : '';
     if(editing.type==='facture'){
         editing.dueDate  = $('#doc-echeance').value;
         editing.paidDate = $('#doc-status').value==='payee' ? ($('#doc-paid').value||todayISO()) : '';
@@ -463,7 +506,7 @@ async function saveDoc(){
     if(editing.clientId === '__new'){ toast('Choisissez ou créez un client d’abord.', 'err'); return; }
     if(!editing.clientId){ toast('Sélectionnez un client.', 'err'); return; }
     editing.lines = editing.lines.filter(l=> (l.designation||'').trim() !== '');
-    if(!editing.lines.length){ toast('Ajoutez au moins une ligne.', 'err'); return; }
+    if(!editing.lines.some(l=> !l.section)){ toast('Ajoutez au moins une ligne de prestation.', 'err'); if(!editing.lines.length) editing.lines.push(blankLine()); renderLines(); return; }
 
     const isNew = !editing.id;
     if(isNew) editing.id = uid('doc');
@@ -558,8 +601,9 @@ async function convertToFacture(){
         id: uid('doc'), type:'facture', number, status:'brouillon',
         date: todayISO(), validity:'',
         dueDate: addDaysISO(todayISO(), DB.settings.paydays), paidDate:'',
-        clientId: editing.clientId,
+        clientId: editing.clientId, objet: editing.objet || '', attention: editing.attention || '',
         lines: structuredClone(editing.lines), notes: editing.notes, conditions: editing.conditions || '',
+        pricing: editing.pricing, forfait: editing.forfait, forfaitLabel: editing.forfaitLabel,
         sourceDevis: editing.number, attachments: []
     };
     try{ fac.attachments = await ERPFiles.copy((editing.attachments||[]).map(a=>a.id), fac.id); }
@@ -610,7 +654,7 @@ function sendDocEmail(){
     if(isFac && editing.dueDate)  lines.push('Échéance de paiement : ' + frDate(editing.dueDate) + '.');
     if(!isFac && editing.validity) lines.push('Ce devis est valable ' + editing.validity + '.');
     if(editing.objet)             lines.push('Objet : ' + editing.objet);
-    if(s.iban)                    lines.push('Règlement par virement — IBAN : ' + s.iban + '.');
+    if(s.iban && (isFac || !editing.paytext)) lines.push('Règlement par virement — IBAN : ' + s.iban + '.');
     const atts = editing.attachments || [];
     if(atts.length) lines.push('', 'Documents joints :', ...atts.map(a=> '- ' + a.name));
     lines.push('', 'Je reste à votre disposition.', '', 'Bien cordialement,', s.owner||'', 'ERP Conseil — ' + (s.phone||''));
@@ -731,12 +775,31 @@ function printDoc(){
         toast('SIRET manquant ou invalide dans Réglages — obligatoire sur une facture.', 'err');
         return;
     }
+    const forfait = isForfait(editing);
+    if(forfait && !(Number(editing.forfait) > 0)){
+        toast('Indiquez le prix du forfait avant de créer le PDF.', 'err');
+        return;
+    }
+    const paytext = !isFac ? (editing.paytext||'').trim() : '';
     const total = docTotal(editing);
     const linesTotal = docLinesTotal(editing);
     const deposit = isFac ? (Number(editing.deposit)||0) : 0;
-    const rows = editing.lines.map((l,i)=>`
+    const lines = editing.lines.filter(l=> (l.designation||'').trim() !== '');
+    const hours = hoursOf(lines);
+    let num = 0;
+    const rows = forfait ? lines.map((l,i)=>{
+        const h = l.section ? stepHours(lines, i) : 0;
+        return `
+        <tr${l.section ? ' class="step"' : ''}>
+            <td>${esc(l.designation)}</td>
+            <td class="r">${l.section ? (h ? numFr(h) + ' h' : '') : esc((numFr(l.qty) + ' ' + (l.unit||'')).trim())}</td>
+        </tr>`;
+    }).join('') + (hours ? `
+        <tr class="step"><td>Temps total estimé</td><td class="r">${numFr(hours)} h</td></tr>` : '')
+    : lines.map(l=> l.section ? `
+        <tr class="step"><td colspan="6">${esc(l.designation)}</td></tr>` : `
         <tr>
-            <td>${i+1}</td>
+            <td>${++num}</td>
             <td>${esc(l.designation)}</td>
             <td class="r">${l.qty}</td>
             <td>${esc(l.unit)}</td>
@@ -745,7 +808,7 @@ function printDoc(){
         </tr>`).join('');
 
     $('#printArea').innerHTML = `
-    <div class="doc-sheet">
+    <div class="doc-sheet${forfait ? ' doc-forfait' : ''}">
         <div class="doc-band"></div>
         ${editing.status==='brouillon' ? `<div class="doc-wm">Brouillon</div>` : ''}
         <header class="doc-head">
@@ -779,37 +842,42 @@ function printDoc(){
                 <p class="dp-strong">${esc(c.name||'—')}</p>
                 ${c.address?`<p>${esc(c.address)}</p>`:''}
                 ${c.siret?`<p>SIRET : ${esc(c.siret)}</p>`:''}
-                ${c.contact?`<p>${esc(c.contact)}</p>`:''}
+                ${editing.attention ? `<p>À l'attention de ${esc(editing.attention)}</p>` : c.contact?`<p>${esc(c.contact)}</p>`:''}
                 ${c.email?`<p>${esc(c.email)}</p>`:''}
             </div>
         </div>
 
         ${editing.objet?`<div class="doc-objet"><span class="do-label">Objet :</span> ${esc(editing.objet)}</div>`:''}
 
-        <table class="doc-table">
+        ${forfait ? `<table class="doc-table">
+            <colgroup><col><col class="c-time"></colgroup>
+            <thead><tr><th>Prestation</th><th class="r">Temps estimé</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>` : `<table class="doc-table">
             <colgroup>
                 <col class="c-num"><col class="c-desc"><col class="c-qty"><col class="c-unit"><col class="c-pu"><col class="c-tot">
             </colgroup>
             <thead><tr><th>#</th><th>Désignation</th><th class="r">Qté</th><th>Unité</th><th class="r">P.U. HT</th><th class="r">Total HT</th></tr></thead>
             <tbody>${rows}</tbody>
-        </table>
+        </table>`}
 
         <div class="doc-totals">
             <table>
-                <tr><td class="tt-label">Total HT</td><td class="tt-val">${euro(linesTotal)}</td></tr>
+                ${forfait && !(deposit>0) ? '' : `<tr><td class="tt-label">${forfait ? esc(editing.forfaitLabel||FORFAIT_LABEL) : 'Total HT'}</td><td class="tt-val">${euro(linesTotal)}</td></tr>`}
                 ${deposit>0?`<tr><td class="tt-label">Acompte déjà facturé</td><td class="tt-val">− ${euro(deposit)}</td></tr>`:''}
-                <tr class="tt-net"><td>Net à payer</td><td class="tt-val">${euro(total)}</td></tr>
+                <tr class="tt-net"><td>${forfait && !(deposit>0) ? esc(editing.forfaitLabel||FORFAIT_LABEL) : 'Net à payer'}</td><td class="tt-val">${euro(total)}</td></tr>
             </table>
             <div class="doc-tva">${esc(s.tva)}</div>
         </div>
 
+        ${forfait ? '<div class="doc-bas"><div>' : ''}
         ${(editing.conditions||'').trim() ? `<div class="doc-particulieres"><h4>Conditions particulières</h4><p>${esc(editing.conditions.trim()).replace(/\n/g,'<br>')}</p></div>` : ''}
 
         ${(editing.attachments||[]).length ? `<div class="doc-joints"><span class="do-label">Documents joints :</span> ${editing.attachments.map(a=>esc(a.name)).join(', ')}</div>` : ''}
 
         <div class="doc-conditions">
             <h4>Conditions de règlement</h4>
-            <p>${esc(s.payterms)}</p>
+            ${paytext ? `<p class="doc-paytext">${esc(paytext).replace(/\n/g,'<br>')}</p>` : `<p>${esc(s.payterms)}</p>
             <p>Pénalités de retard : 3 fois le taux d'intérêt légal en vigueur. Indemnité forfaitaire pour frais de recouvrement : 40 € (art. L441-10 et D441-5 C. com.).</p>
             ${s.iban?(()=>{
                 const qrUrl = isFac && editing.status!=='payee' ? epcQrDataUrl(editing.number, total) : '';
@@ -822,9 +890,10 @@ function printDoc(){
                     <img src="${qrUrl}" alt="QR code de virement SEPA">
                     <span>Scannez avec votre<br>appli bancaire :<br>virement pré-rempli</span>
                 </div>`:''}
-            </div>`;})():''}
+            </div>`;})():''}`}
         </div>
 
+        ${forfait ? '</div>' : ''}
         ${!isFac ? `<div class="doc-sign">
             <div class="ds-box">
                 <span class="ds-label">Bon pour accord</span>
@@ -834,6 +903,7 @@ function printDoc(){
             </div>
         </div>`:''}
 
+        ${forfait ? '</div>' : ''}
         <div class="doc-foot">${esc(s.legal).replace(/\n/g,'<br>')}</div>
     </div>`;
 
@@ -1739,11 +1809,49 @@ async function exportData(){
     a.click(); URL.revokeObjectURL(a.href);
     toast('Sauvegarde exportée', 'ok');
 }
+/* Fichier « ajout » : complète les données (un client, ses documents, leurs pièces)
+   sans toucher aux réglages ni à l'existant. Un numéro déjà présent n'est jamais écrasé.
+   { kind:'ajout', client:{name, aliases?, …}, documents:[{…, attachments:[{name,type,size,data}]}] } */
+async function addDossier(data){
+    const norm = s => String(s||'').normalize('NFD').replace(/[^A-Za-z0-9]/g,'').toLowerCase();
+    const src = data.client || {}, docs = (Array.isArray(data.documents) ? data.documents : [])
+        .filter(d=> d && d.number && Array.isArray(d.lines) && (d.type==='devis' || d.type==='facture'));
+    if(!src.name || !docs.length){ toast('Fichier invalide.', 'err'); return; }
+    const known = new Set(DB.documents.concat(DB.trash).map(d=>d.number));
+    const todo = docs.filter(d=> !known.has(d.number)), skipped = docs.length - todo.length;
+    if(!todo.length){ toast('Rien à ajouter : ' + docs.map(d=>d.number).join(', ') + ' déjà présent (documents ou corbeille).', 'err'); return; }
+    if(!confirm('Ajouter ' + todo.map(d=>d.number).join(', ') + ' pour ' + src.name + ' ?\nVos données actuelles sont conservées.')) return;
+
+    const names = [src.name, ...(src.aliases||[])].map(norm);
+    const found = DB.clients.find(c=> names.includes(norm(c.name)));
+    const clientId = found ? found.id : uid('cl');
+    const atts = [], ready = todo.map(d=>{
+        const id = uid('doc'), statuses = d.type==='facture' ? FACTURE_STATUS : DEVIS_STATUS;
+        const metas = (d.attachments||[]).map(a=>{
+            const att = { id:ERPFiles.newId(), name:String(a.name||'piece'), type:String(a.type||''), size:Number(a.size)||0 };
+            atts.push({ ...att, docId:id, data:a.data });
+            return att;
+        });
+        return { ...d, id, clientId, status: statuses.includes(d.status) ? d.status : 'brouillon', attachments:metas };
+    });
+    try{ await ERPFiles.importAll(atts); }   // les pièces d'abord : en cas d'échec, rien n'est ajouté
+    catch(e){ toast('Pièces jointes refusées : ' + (e.message||e) + '. Rien n\'a été ajouté.', 'err'); return; }
+    const fields = ['address','siret','contact','email','phone'];
+    // contact, email et téléphone vont ensemble : jamais le mail d'une personne sous le nom d'une autre
+    const person = ['contact','email','phone'], hasPerson = !!found && person.some(k=> (found[k]||'').trim());
+    if(found) fields.forEach(k=>{ if(hasPerson && person.includes(k)) return; if(!(found[k]||'').trim() && src[k]) found[k] = String(src[k]); });   // complète, n'écrase pas
+    else DB.clients.push({ id:clientId, name:String(src.name), ...Object.fromEntries(fields.map(k=>[k, String(src[k]||'')])) });
+    DB.documents.push(...ready);
+    save(); showView(ready[0].type==='facture' ? 'factures' : 'devis');
+    toast(ready.map(d=>d.number).join(', ') + ' ajouté' + (atts.length ? ' avec ' + atts.length + ' pièce' + (atts.length>1?'s':'') + ' jointe' + (atts.length>1?'s':'') : '')
+        + (skipped ? ' — ' + skipped + ' déjà présent, ignoré' : ''), 'ok');
+}
 function importData(file){
     const r = new FileReader();
     r.onload = () => {
         try{
             const data = JSON.parse(r.result);
+            if(data && data.kind === 'ajout'){ addDossier(data); return; }
             if(!data.settings || !Array.isArray(data.documents)) throw 0;
             if(!confirm('Remplacer toutes les données actuelles par cette sauvegarde ?')) return;
             const atts = Array.isArray(data.attachments) ? data.attachments : [];
@@ -1803,7 +1911,10 @@ function init(){
     $('#clientsSearch').oninput  = ()=> renderClients();
 
     // éditeur doc
-    $('#addLine').onclick   = ()=>{ editing.lines.push({designation:'',qty:1,unit:'forfait',pu:0}); renderLines(); };
+    $('#addLine').onclick   = ()=>{ editing.lines.push(blankLine()); renderLines(); };
+    $('#addSection').onclick = ()=>{ editing.lines.push({designation:'',qty:0,unit:'',pu:0,section:true}); renderLines(); };
+    $('#doc-pricing').onchange = e=> setPricing(e.target.value);
+    $('#doc-forfait').oninput  = e=>{ editing.forfait = Math.max(0, Number(e.target.value)||0); updateTotals(); };
     $('#saveDoc').onclick   = saveDoc;
     $('#deleteDoc').onclick = deleteDoc;
     $('#duplicateDoc').onclick = duplicateDoc;
