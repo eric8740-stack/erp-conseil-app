@@ -14,7 +14,7 @@
     <meta property="og:description" content="Gestion des devis, factures, URSSAF et clients — ERP Conseil.">
     <meta property="og:type" content="website">
     <meta property="og:image" content="https://eric8740-stack.github.io/erp-conseil-app/assets/erp-conseil-logo-dark.png">
-    <link rel="stylesheet" href="css/app.css?v=ff2">
+    <link rel="stylesheet" href="css/app.css?v=gr2">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 </head>
@@ -204,6 +204,13 @@
         </div>
 
         <div class="card">
+            <div class="card-head"><h2>Grilles tarifaires</h2></div>
+            <p class="muted small">Vos prix restent dans ce navigateur et dans vos sauvegardes. Une case vide donne « À chiffrer ». L'intégration des données et les développements spécifiques se chiffrent dans chaque devis. Changer un tarif ne modifie aucun devis ni facture déjà fait.</p>
+            <div class="tariff-wrap"><table class="tariff-table" id="tariffTable"></table></div>
+            <button class="btn btn-outline btn-sm" id="addTariff">+ Ajouter une application</button>
+        </div>
+
+        <div class="card">
             <div class="card-head"><h2>Numérotation</h2></div>
             <div class="form-grid">
                 <label>Préfixe devis<input id="set-devprefix" type="text"></label>
@@ -262,7 +269,7 @@
 
         <div class="card danger-card">
             <div class="card-head"><h2>Sauvegarde des données</h2></div>
-            <p class="muted">Vos données sont stockées dans ce navigateur. Exportez régulièrement un fichier de sauvegarde. À l'import, une sauvegarde remplace tout ; un fichier d'ajout (un client et ses documents) complète vos données.</p>
+            <p class="muted">Vos données sont stockées dans ce navigateur. Exportez régulièrement un fichier de sauvegarde. À l'import, une sauvegarde remplace tout ; un fichier d'ajout (un client et ses documents) complète vos données ; un fichier de tarifs ne remplace que vos grilles tarifaires.</p>
             <div class="settings-actions">
                 <button class="btn btn-outline" id="exportData">⭳ Exporter une sauvegarde</button>
                 <button class="btn btn-outline" id="importData">⭱ Importer un fichier</button>
@@ -316,6 +323,12 @@
                 <label class="full only-forfait">Texte à côté du prix<input id="doc-forfait-label" type="text" placeholder="Prix forfaitaire"></label>
             </div>
 
+            <details class="grid-wrap" id="doc-grid-wrap">
+                <summary>Grilles tarifaires</summary>
+                <div id="doc-grid" class="grid-list"></div>
+                <p class="att-hint">Chaque case cochée ajoute une ligne ci-dessous. Les tarifs à chiffrer se saisissent dans la colonne P.U. HT.</p>
+            </details>
+
             <h3 class="lines-title">Lignes de prestation</h3>
             <div class="lines-head">
                 <span>Désignation</span><span>Qté</span><span>Unité</span><span class="only-lignes">P.U. HT</span><span class="only-lignes">Total</span><span></span>
@@ -327,9 +340,11 @@
             <div class="totals">
                 <div class="tva-note" id="doc-tvanote"></div>
                 <div class="total-line only-forfait"><span>Temps total estimé</span><strong id="doc-hours">0 h</strong></div>
-                <div class="total-line"><span>Total HT</span><strong id="doc-totalht">0,00 €</strong></div>
+                <div class="total-line" id="doc-ht-line"><span>Total HT</span><strong id="doc-totalht">0,00 €</strong></div>
                 <div class="total-line" id="doc-acompte-line" hidden><span>Acompte déjà facturé</span><strong id="doc-acompte">0,00 €</strong></div>
-                <div class="total-line big"><span>Net à payer</span><strong id="doc-totalnet">0,00 €</strong></div>
+                <div class="total-line big"><span id="doc-net-label">Net à payer</span><strong id="doc-totalnet">0,00 €</strong></div>
+                <div class="total-line" id="doc-year-line" hidden><span>Maintenance annuelle facultative HT, à partir de la 2e année</span><strong id="doc-year"></strong></div>
+                <div class="todo-note" id="doc-todo" role="status" hidden></div>
             </div>
 
             <label class="full">Conditions particulières (imprimées sur le PDF)<textarea id="doc-conditions" rows="3" placeholder="Modalités de règlement, options, contreparties…"></textarea></label>
@@ -440,6 +455,6 @@
 
 <script src="js/vendor/qrcode.js?v=1.4.4"></script>
 <script src="js/files.js?v=cp1"></script>
-<script src="js/app.js?v=ff2"></script>
+<script src="js/app.js?v=gr2"></script>
 </body>
 </html>

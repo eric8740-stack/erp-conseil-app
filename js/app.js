@@ -56,6 +56,7 @@ const DEFAULTS = {
         urssafPeriod:'Trimestrielle', // périodicité de déclaration URSSAF (Mensuelle / Trimestrielle)
         urssafRate:'',    // taux de cotisations (%) optionnel, pour l'estimation
         activityStart:'',   // début d'activité (règle des 90 jours) — à saisir dans Réglages
+        tariffs:[],         // grilles tarifaires (applications et prix) — à saisir dans Réglages, jamais ici
         acreUntil:''        // fin du taux minoré ACRE — à saisir dans Réglages
     },
     clients:[],   // aucun client pré-rempli : dépôt public
@@ -74,6 +75,7 @@ function load(){
     // RCS/RM ; assurance RC Pro obligatoire sur les factures depuis souscription)
     if(/Dispensé d.immatriculation/i.test(DB.settings.legal || '')) DB.settings.legal = DEFAULTS.settings.legal;
     DB.settings.counters = DB.settings.counters || {};
+    DB.settings.tariffs = cleanTariffs(DB.settings.tariffs);
     DB.clients   = DB.clients   || [];
     DB.documents = DB.documents || [];
     DB.trash     = DB.trash     || [];
@@ -111,7 +113,61 @@ function stepHours(lines, i){
     const next = lines.findIndex((l,k)=> k>i && l.section);
     return hoursOf(lines.slice(i+1, next<0 ? undefined : next));
 }
-function docLinesTotal(doc){ if(isForfait(doc)) return Number(doc.forfait)||0; return (doc.lines||[]).reduce((s,l)=> s + (Number(l.qty)||0)*(Number(l.pu)||0), 0); }
+/* Grilles tarifaires. ⚠ DÉPÔT PUBLIC : ici, les prestations seulement. Les applications et leurs prix se
+   saisissent dans Réglages et ne vivent que dans DB.settings.tariffs : [{ id, name, prices:{ licence:… } }].
+   Une ligne de devis copie le prix au moment où on la coche : changer un tarif ne touche aucun document.
+   `todo` = jamais de tarif fixe ; `annual` = facultatif, à partir de la 2e année, hors du total de la première. */
+const PRESTATIONS = [
+    { code:'licence',     label:'Licence par entreprise', line:'licence par entreprise, mises à jour correctives de la première année incluses', unit:'entreprise' },
+    { code:'install',     label:'Installation', line:'installation', unit:'forfait' },
+    { code:'config',      label:'Configuration', line:'configuration', unit:'forfait' },
+    { code:'formation',   label:'Formation', line:'formation', unit:'forfait' },
+    { code:'integration', label:'Intégration des données', line:'intégration des données', unit:'forfait', todo:'À chiffrer', hint:'À chiffrer selon la complexité' },
+    { code:'specifique',  label:'Développements spécifiques', line:'développements spécifiques', unit:'forfait', todo:'Sur devis' },
+    { code:'maintenance', label:'Maintenance annuelle', line:'maintenance annuelle facultative, à partir de la deuxième année', unit:'an', annual:true }
+];
+/* Tarifs lus d'un fichier ou des Réglages : un prix est un nombre positif, ou vide (à chiffrer). */
+function cleanTariffs(list){
+    return (Array.isArray(list) ? list : []).filter(a=> a && String(a.name||'').trim()).map(a=>{
+        const prices = {};
+        PRESTATIONS.filter(p=> !p.todo).forEach(p=>{
+            const v = a.prices ? a.prices[p.code] : '', n = Number(v);
+            prices[p.code] = blank(v) || !Number.isFinite(n) || n < 0 ? '' : n;
+        });
+        return { id: String(a.id || uid('app')), name: String(a.name).trim(), prices };
+    });
+}
+const lineTotal  = l => (Number(l.qty)||0)*(Number(l.pu)||0);
+const blank = v => String(v ?? '').trim() === '';
+const prestation = l => PRESTATIONS.find(p=> String(l.grid||'').endsWith(':'+p.code));
+// un 0 saisi reste un 0 (offert), sauf sur une prestation toujours à chiffrer
+const isUnpriced = l => !l.section && (blank(l.pu) || blank(l.qty) || (!!prestation(l)?.todo && !lineTotal(l)));
+const todoText   = l => prestation(l)?.todo || 'À chiffrer';
+const lineText   = l => l.section || (blank(l.designation) && blank(l.pu)) ? '' : isUnpriced(l) ? todoText(l) : euro(lineTotal(l)) + (l.annual ? ' / an' : '');
+/* Les lignes qui comptent : la maintenance annuelle vient après la première année, sauf si le document ne porte qu'elle. */
+const isReal = l => !l.section && (!blank(l.designation) || lineTotal(l) !== 0);
+function countedLines(lines){ return lines.some(l=> isReal(l) && !l.annual) ? lines.filter(l=> !l.annual) : lines; }
+/* Ce que dit un document aux prix par ligne : ce qui reste à chiffrer, et la maintenance d'après. */
+function docSplit(doc){
+    const all = isForfait(doc) ? [] : (doc.lines||[]).filter(isReal);
+    const lines = countedLines(all), later = all.filter(l=> !lines.includes(l)), todo = lines.filter(isUnpriced);
+    return { todo, onlyAnnual: lines.length>0 && lines.every(l=> l.annual), none: lines.length>0 && todo.length===lines.length, hasLater: later.length>0,
+             later: later.length && later.every(isUnpriced) ? 'À chiffrer'
+                  : euro(later.reduce((s,l)=> s + lineTotal(l), 0)) + ' / an' + (later.some(isUnpriced) ? ' + à chiffrer' : '') };
+}
+/* Montant d'un document en toutes lettres courtes : ne montre jamais 0 € pour ce qui n'est pas chiffré. */
+function amountText(doc){
+    const s = docSplit(doc);
+    return s.none ? 'À chiffrer' : euro(docTotal(doc)) + (s.todo.length ? ' + à chiffrer' : '');
+}
+const plusTodo = docs => docs.some(d=> docSplit(d).todo.length) ? ' + à chiffrer' : '';
+/* Une facture ne part pas avec une ligne sans prix. */
+function refuseUnpriced(doc){
+    const todo = docSplit(doc).todo;
+    if(todo.length) toast('Prix et quantité à saisir avant de facturer : ' + todo.map(l=>l.designation).join(', ') + '.', 'err');
+    return todo.length > 0;
+}
+function docLinesTotal(doc){ if(isForfait(doc)) return Number(doc.forfait)||0; return countedLines(doc.lines||[]).reduce((s,l)=> s + lineTotal(l), 0); }
 /* Net à payer : total des lignes − acompte déjà facturé (facture uniquement).
    Utilisé partout (CA, URSSAF, relances, QR) pour ne jamais compter deux fois
    un acompte facturé séparément. */
@@ -178,9 +234,9 @@ function renderDashboard(){
     const txAccept = devis.length ? Math.round(accepted.length/devis.length*100) : 0;
 
     $('#kpiGrid').innerHTML = `
-        ${kpi('CA facturé', euro(caFacture), `${factures.length} facture(s)`)}
-        ${kpi('Encaissé', euro(caPaye), `Reste ${euro(enAttente)}`)}
-        ${kpi('Devis en attente', sent.length, `Valeur ${euro(sent.reduce((s,d)=>s+docTotal(d),0))}`)}
+        ${kpi('CA facturé', euro(caFacture) + plusTodo(factures), `${factures.length} facture(s)`)}
+        ${kpi('Encaissé', euro(caPaye), `Reste ${euro(enAttente)}${plusTodo(factures)}`)}
+        ${kpi('Devis en attente', sent.length, `Valeur ${euro(sent.reduce((s,d)=>s+docTotal(d),0))}${plusTodo(sent)}`)}
         ${kpi("Taux d'acceptation", txAccept+' %', `${accepted.length}/${devis.length} accepté(s)`)}
     `;
     renderUrssafReminder();
@@ -205,7 +261,7 @@ function renderBackupReminder(){
     $('#backupNow').onclick = ()=>{ exportData(); renderBackupReminder(); };
 }
 function renderRelances(factures){
-    const late = factures.filter(isOverdue).sort((a,b)=>(a.dueDate||'').localeCompare(b.dueDate||''));
+    const late = factures.filter(f=> isOverdue(f) && !docSplit(f).todo.length).sort((a,b)=>(a.dueDate||'').localeCompare(b.dueDate||''));
     const box = $('#relancesCard');
     if(!late.length){ box.innerHTML=''; return; }
     const totalLate = late.reduce((s,f)=>s+docTotal(f),0);
@@ -265,7 +321,7 @@ function miniList(docs){
                 <div class="mini-name">${esc(c?c.name:'—')}</div>
             </div>
             <div style="text-align:right">
-                <div class="amount">${euro(docTotal(d))}</div>
+                <div class="amount">${amountText(d)}</div>
                 <span class="badge ${d.status}">${STATUS_LABEL[d.status]}</span>
             </div>
         </div>`;
@@ -306,7 +362,7 @@ function renderDocList(type){
                 <td>${frDate(d.date)}</td>
                 <td>${esc(c?c.name:'—')}</td>
                 <td><span class="badge ${d.status}">${STATUS_LABEL[d.status]}</span>${isOverdue(d)?' <span class="badge retard">En retard</span>':''}</td>
-                <td class="amount">${euro(docTotal(d))}</td>
+                <td class="amount">${amountText(d)}</td>
             </tr>`;
         }).join('')}</tbody>`;
     $$('tr[data-open]', table).forEach(tr=> tr.onclick=()=> openDoc(tr.dataset.open));
@@ -331,7 +387,7 @@ function newDoc(type){
         paidDate:'',
         clientId: DB.clients[0]?.id || '',
         objet:'',
-        lines:[ {designation:'', qty:1, unit:'forfait', pu:0} ],
+        lines:[ {designation:'', qty:1, unit:'forfait', pu:''} ],
         notes:'',
         conditions:'',
         attachments:[]
@@ -427,8 +483,44 @@ function fillClientSelect(sel, current){
     sel.value = current || (DB.clients[0]?.id||'__new');
 }
 
-function blankLine(){ return { designation:'', qty:1, unit: isForfait(editing) ? 'h' : 'forfait', pu:0 }; }
+function blankLine(){ return { designation:'', qty:1, unit: isForfait(editing) ? 'h' : 'forfait', pu:'' }; }   // prix vide = à chiffrer
+/* Cocher une prestation ajoute sa ligne (dans l'ordre de la grille), décocher la retire. */
+const gridKeys = () => DB.settings.tariffs.flatMap(a=> PRESTATIONS.map(p=> a.id+':'+p.code));
+function toggleGrid(key, on){
+    const cut = key.lastIndexOf(':'), app = DB.settings.tariffs.find(a=> a.id===key.slice(0,cut)), p = PRESTATIONS.find(x=> x.code===key.slice(cut+1));
+    if(!app || !p) return;
+    if(on){
+        editing.lines = editing.lines.filter(l=> l.section || !blank(l.designation) || Number(l.pu));   // ligne vierge de départ
+        const keys = gridKeys(), next = editing.lines.findIndex(l=> keys.indexOf(l.grid) > keys.indexOf(key));
+        const line = { designation: app.name + ' : ' + p.line, qty:1, unit:p.unit, pu: p.todo ? '' : app.prices[p.code] ?? '', grid:key, ...(p.annual ? {annual:true} : {}) };
+        editing.lines.splice(next<0 ? editing.lines.length : next, 0, line);
+    }else{
+        editing.lines = editing.lines.filter(l=> l.grid !== key);
+        if(!editing.lines.length) editing.lines.push(blankLine());
+    }
+    renderLines();
+}
+function renderGrid(){
+    $('#doc-grid-wrap').hidden = editing.type!=='devis' || isForfait(editing);
+    $('#doc-grid').innerHTML = DB.settings.tariffs.map(a=> `
+        <fieldset class="grid-app"><legend>${esc(a.name)}</legend>${PRESTATIONS.map(p=>{
+            const key = a.id+':'+p.code, v = a.prices[p.code];
+            return `
+            <label class="grid-item"><input type="checkbox" data-grid="${esc(key)}"${editing.lines.some(l=>l.grid===key) ? ' checked' : ''}>
+                <span>${esc(p.label)}${p.annual ? ' <small>(facultative, dès la 2e année)</small>' : ''}</span>
+                <strong>${p.todo ? esc(p.hint || p.todo) : blank(v) ? 'À chiffrer' : euro(v) + (p.annual ? ' / an' : '')}</strong></label>`;
+        }).join('')}</fieldset>`).join('') || '<p class="att-hint">Aucun tarif enregistré. Saisissez-les dans Réglages, « Grilles tarifaires ».</p>';
+    $$('[data-grid]').forEach((c,i)=> c.onchange = ()=>{
+        toggleGrid(c.dataset.grid, c.checked);
+        $$('[data-grid]')[i].focus();   // la liste est redessinée : le clavier garde sa place
+    });
+}
 function setPricing(mode){
+    if(mode==='forfait' && editing.lines.some(l=>l.grid)){
+        $('#doc-pricing').value = 'lignes';
+        toast('Une grille tarifaire se chiffre ligne par ligne : décochez ses prestations pour passer au forfait global.', 'err');
+        return;
+    }
     editing.pricing = mode;
     if(mode==='forfait'){
         // ligne vierge d'un nouveau document : on passe à l'heure, sans toucher aux lignes déjà remplies
@@ -442,6 +534,7 @@ function renderLines(){
     const wrap = $('#doc-lines');
     const forfait = isForfait(editing);
     $('#docModal').classList.toggle('is-forfait', forfait);
+    renderGrid();
     wrap.innerHTML = editing.lines.map((l,i)=> l.section ? `
         <div class="line-row line-section" data-i="${i}">
             <input class="line-desc" data-f="designation" value="${esc(l.designation)}" placeholder="Titre de l'étape">
@@ -449,10 +542,10 @@ function renderLines(){
         </div>` : `
         <div class="line-row" data-i="${i}">
             <input class="line-desc" data-f="designation" value="${esc(l.designation)}" placeholder="Désignation de la prestation">
-            <input data-f="qty"  type="number" min="0" step="0.5" value="${l.qty}">
+            <input data-f="qty"  type="number" min="0" step="0.5" value="${esc(l.qty)}"${l.annual ? ' readonly title="Prix pour un an"' : ''}>
             <input data-f="unit" value="${esc(l.unit)}" placeholder="unité">
-            <input data-f="pu"   type="number" min="0" step="0.01" value="${l.pu}">
-            <span class="line-total">${euro((Number(l.qty)||0)*(Number(l.pu)||0))}</span>
+            <input data-f="pu"   type="number" min="0" step="0.01" value="${esc(l.pu)}" placeholder="à saisir" aria-label="Prix unitaire HT">
+            <span class="line-total">${lineText(l)}</span>
             <button class="line-del" title="Supprimer">✕</button>
         </div>`).join('');
     $$('.line-row', wrap).forEach(row=>{
@@ -460,7 +553,8 @@ function renderLines(){
         $$('input', row).forEach(inp=> inp.oninput = ()=>{
             editing.lines[i][inp.dataset.f] = inp.value;
             const tot = row.querySelector('.line-total');
-            if(tot) tot.textContent = euro((Number(editing.lines[i].qty)||0)*(Number(editing.lines[i].pu)||0));
+            const l = editing.lines[i];
+            if(tot) tot.textContent = lineText(l);
             updateTotals();
         });
         row.querySelector('.line-del').onclick = ()=>{
@@ -474,12 +568,27 @@ function renderLines(){
 function updateTotals(){
     const lt  = docLinesTotal(editing);
     const dep = editing.type==='facture' ? (Number(editing.deposit)||0) : 0;
-    $('#doc-totalht').textContent  = euro(lt);
+    const sp = docSplit(editing);
+    $('#doc-year-line').hidden     = !sp.hasLater;
+    $('#doc-year').textContent     = sp.later;
+    $('#doc-ht-line').hidden       = sp.hasLater;
+    $('#doc-net-label').textContent = netLabel(editing);
+    $('#doc-todo').hidden          = !sp.todo.length;
+    $('#doc-todo').textContent     = todoNote(sp);
+    $('#doc-totalht').textContent  = sp.none ? 'À chiffrer' : euro(lt);
     $('#doc-hours').textContent    = numFr(hoursOf(editing.lines)) + ' h';
     $('#doc-acompte-line').hidden  = !(dep > 0);
     $('#doc-acompte').textContent  = '− ' + euro(dep);
-    $('#doc-totalnet').textContent = euro(lt - dep);
+    $('#doc-totalnet').textContent = sp.none ? 'À chiffrer' : euro(lt - dep);
 }
+/* Le nom du montant final : il dit la première année et ce qui n'est pas compris. */
+function netLabel(doc){
+    const s = docSplit(doc);
+    if(doc.type==='devis' && s.onlyAnnual) return 'Maintenance annuelle HT, à partir de la deuxième année';
+    if(doc.type!=='devis' || (!s.hasLater && !s.todo.length)) return 'Net à payer';
+    return (s.hasLater ? 'Total HT, première année' : 'Total HT') + (s.todo.length ? ', hors prestations à chiffrer' : '');
+}
+const todoNote = s => s.todo.length ? 'Non compris dans le total, à chiffrer : ' + s.todo.map(l=>l.designation).join(', ') + '.' : '';
 function collectDoc(){
     editing.number   = $('#doc-number').value.trim();
     editing.date     = $('#doc-date').value;
@@ -507,6 +616,8 @@ async function saveDoc(){
     if(!editing.clientId){ toast('Sélectionnez un client.', 'err'); return; }
     editing.lines = editing.lines.filter(l=> (l.designation||'').trim() !== '');
     if(!editing.lines.some(l=> !l.section)){ toast('Ajoutez au moins une ligne de prestation.', 'err'); if(!editing.lines.length) editing.lines.push(blankLine()); renderLines(); return; }
+
+    if(editing.type==='facture' && editing.status!=='brouillon' && refuseUnpriced(editing)) return;
 
     const isNew = !editing.id;
     if(isNew) editing.id = uid('doc');
@@ -558,7 +669,7 @@ function renderTrash(){
         return `<div class="trash-row">
             <div class="trash-info">
                 <span class="num-cell">${esc(d.number)}</span>
-                <span class="muted small">${kind} · ${esc(c?c.name:'—')} · ${euro(docTotal(d))}${when?` · supprimé le ${when}`:''}</span>
+                <span class="muted small">${kind} · ${esc(c?c.name:'—')} · ${amountText(d)}${when?` · supprimé le ${when}`:''}</span>
             </div>
             <div class="trash-actions">
                 <button class="btn btn-outline btn-sm" data-restore="${d.id}">Restaurer</button>
@@ -594,6 +705,12 @@ function emptyTrash(){
 }
 async function convertToFacture(){
     collectDoc();
+    // la maintenance de la deuxième année ne se facture pas avec la première ; un devis qui ne porte qu'elle se facture tel quel
+    const kept = isForfait(editing) ? editing.lines : countedLines(editing.lines);
+    if(refuseUnpriced({ ...editing, lines: kept })) return;
+    const facLines = structuredClone(kept).map(({ annual, grid, ...l })=> l);
+    const dropped = editing.lines.length - facLines.length;
+    if(docSplit(editing).onlyAnnual && !confirm('Cette maintenance commence à partir de la deuxième année.\nLa facturer maintenant ?')) return;
     if(!await flushAttachments(editing)) return;
     const { number, key, n } = nextNumber('facture');
     commitNumber(key, n);
@@ -602,7 +719,7 @@ async function convertToFacture(){
         date: todayISO(), validity:'',
         dueDate: addDaysISO(todayISO(), DB.settings.paydays), paidDate:'',
         clientId: editing.clientId, objet: editing.objet || '', attention: editing.attention || '',
-        lines: structuredClone(editing.lines), notes: editing.notes, conditions: editing.conditions || '',
+        lines: facLines, notes: editing.notes, conditions: editing.conditions || '',
         pricing: editing.pricing, forfait: editing.forfait, forfaitLabel: editing.forfaitLabel,
         sourceDevis: editing.number, attachments: []
     };
@@ -616,7 +733,7 @@ async function convertToFacture(){
         if(idx>=0) DB.documents[idx]=editing;
     }
     save(); closeModal('#docModal');
-    toast('Facture '+number+' créée', 'ok');
+    toast('Facture '+number+' créée' + (dropped ? '. Maintenance de la deuxième année non reprise.' : ''), 'ok');
     openDoc(fac.id);
 }
 
@@ -636,12 +753,13 @@ function sendDocEmail(){
         toast('SIRET manquant ou invalide dans Réglages — obligatoire sur une facture.', 'err');
         return;
     }
+    if(editing.type==='facture' && refuseUnpriced(editing)) return;
     const c = clientById(editing.clientId) || {};
     const email = (c.email||'').trim();
     if(!email){ toast("Ajoutez un email au client pour activer l'envoi.", 'err'); return; }
 
     const s = DB.settings;
-    const isFac = editing.type==='facture';
+    const isFac = editing.type==='facture', sp = docSplit(editing);
     const montant = (docTotal(editing)).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2});
     const greet = c.contact || c.name || 'Madame, Monsieur';
 
@@ -649,8 +767,10 @@ function sendDocEmail(){
         'Bonjour ' + greet + ',',
         '',
         'Veuillez trouver ci-joint ' + (isFac?'la facture':'le devis') + ' ' + editing.number +
-            " d'un montant de " + montant + ' € (net à payer).'
+            (sp.none ? '.' : " d'un montant de " + montant + ' € (' + netLabel(editing).replace(/^N/, 'n').replace(/^T/, 't') + ').')
     ];
+    if(sp.hasLater) lines.push('Maintenance annuelle facultative, à partir de la deuxième année : ' + sp.later + ' HT.');
+    if(sp.todo.length) lines.push(todoNote(sp));
     if(isFac && editing.dueDate)  lines.push('Échéance de paiement : ' + frDate(editing.dueDate) + '.');
     if(!isFac && editing.validity) lines.push('Ce devis est valable ' + editing.validity + '.');
     if(editing.objet)             lines.push('Objet : ' + editing.objet);
@@ -775,7 +895,8 @@ function printDoc(){
         toast('SIRET manquant ou invalide dans Réglages — obligatoire sur une facture.', 'err');
         return;
     }
-    const forfait = isForfait(editing);
+    if(isFac && refuseUnpriced(editing)) return;
+    const forfait = isForfait(editing), sp = docSplit(editing);
     if(forfait && !(Number(editing.forfait) > 0)){
         toast('Indiquez le prix du forfait avant de créer le PDF.', 'err');
         return;
@@ -801,10 +922,10 @@ function printDoc(){
         <tr>
             <td>${++num}</td>
             <td>${esc(l.designation)}</td>
-            <td class="r">${l.qty}</td>
+            <td class="r">${esc(l.qty)}</td>
             <td>${esc(l.unit)}</td>
-            <td class="r">${euro(l.pu)}</td>
-            <td class="r">${euro((Number(l.qty)||0)*(Number(l.pu)||0))}</td>
+            <td class="r">${isUnpriced(l) ? '' : euro(l.pu)}</td>
+            <td class="r">${isUnpriced(l) ? todoText(l) : euro(lineTotal(l)) + (l.annual && !isFac ? '&nbsp;/&nbsp;an' : '')}</td>
         </tr>`).join('');
 
     $('#printArea').innerHTML = `
@@ -863,10 +984,12 @@ function printDoc(){
 
         <div class="doc-totals">
             <table>
-                ${forfait && !(deposit>0) ? '' : `<tr><td class="tt-label">${forfait ? esc(editing.forfaitLabel||FORFAIT_LABEL) : 'Total HT'}</td><td class="tt-val">${euro(linesTotal)}</td></tr>`}
+                ${forfait && !(deposit>0) || sp.none || sp.hasLater ? '' : `<tr><td class="tt-label">${forfait ? esc(editing.forfaitLabel||FORFAIT_LABEL) : 'Total HT'}</td><td class="tt-val">${euro(linesTotal)}</td></tr>`}
                 ${deposit>0?`<tr><td class="tt-label">Acompte déjà facturé</td><td class="tt-val">− ${euro(deposit)}</td></tr>`:''}
-                <tr class="tt-net"><td>${forfait && !(deposit>0) ? esc(editing.forfaitLabel||FORFAIT_LABEL) : 'Net à payer'}</td><td class="tt-val">${euro(total)}</td></tr>
+                <tr class="tt-net"><td>${forfait && !(deposit>0) ? esc(editing.forfaitLabel||FORFAIT_LABEL) : netLabel(editing)}</td><td class="tt-val">${sp.none ? 'À chiffrer' : euro(total)}</td></tr>
+                ${sp.hasLater ? `<tr><td class="tt-label">Maintenance annuelle facultative HT, à partir de la deuxième année</td><td class="tt-val">${sp.later}</td></tr>` : ''}
             </table>
+            ${sp.todo.length ? `<div class="doc-todo">${esc(todoNote(sp))}</div>` : ''}
             <div class="doc-tva">${esc(s.tva)}</div>
         </div>
 
@@ -943,9 +1066,9 @@ function renderBilan(){
     const devisAcc = DB.documents.filter(d=>d.type==='devis'&&d.status==='accepte'&&(d.date||'').startsWith(current)).length;
 
     $('#bilanKpi').innerHTML = `
-        ${kpi('CA facturé '+current, euro(caFacture), `${factures.length} facture(s)`)}
+        ${kpi('CA facturé '+current, euro(caFacture) + plusTodo(factures), `${factures.length} facture(s)`)}
         ${kpi('Encaissé '+current, euro(caPaye), `${paid.length} payée(s)`)}
-        ${kpi('Reste à encaisser', euro(caFacture-caPaye), `${factures.length-paid.length} en attente`)}
+        ${kpi('Reste à encaisser', euro(caFacture-caPaye) + plusTodo(factures), `${factures.length-paid.length} en attente`)}
         ${kpi('Devis acceptés', devisAcc, current)}
     `;
 
@@ -956,8 +1079,8 @@ function renderBilan(){
 
     $('#bilanTable').innerHTML = `
         <thead><tr><th>Mois</th><th class="amount">Factures</th><th class="amount">CA facturé HT</th><th class="amount">Encaissé HT</th></tr></thead>
-        <tbody>${MONTHS.map((m,i)=>`<tr><td>${m}</td><td class="amount">${fCount[i]||''}</td><td class="amount">${fByM[i]?euro(fByM[i]):'—'}</td><td class="amount">${pByM[i]?euro(pByM[i]):'—'}</td></tr>`).join('')}</tbody>
-        <tfoot><tr><td>Total ${current}</td><td class="amount">${factures.length}</td><td class="amount">${euro(caFacture)}</td><td class="amount">${euro(caPaye)}</td></tr></tfoot>`;
+        <tbody>${MONTHS.map((m,i)=>`<tr><td>${m}</td><td class="amount">${fCount[i]||''}</td><td class="amount">${(fByM[i]?euro(fByM[i]):'—') + plusTodo(factures.filter(f=> +f.date.slice(5,7)-1===i))}</td><td class="amount">${pByM[i]?euro(pByM[i]):'—'}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><td>Total ${current}</td><td class="amount">${factures.length}</td><td class="amount">${euro(caFacture)}${plusTodo(factures)}</td><td class="amount">${euro(caPaye)}</td></tr></tfoot>`;
 }
 function exportCsv(){
     const year = $('#bilanYear').value;
@@ -965,7 +1088,7 @@ function exportCsv(){
     DB.documents.filter(d=>d.type==='facture'&&(d.date||'').startsWith(year))
         .sort((a,b)=>(a.number||'').localeCompare(b.number||''))
         .forEach(f=>{ const c=clientById(f.clientId);
-            rows.push([f.number, frDate(f.date), frDate(f.dueDate), c?c.name:'', STATUS_LABEL[f.status], frDate(f.paidDate), docTotal(f).toFixed(2)]);
+            rows.push([f.number, frDate(f.date), frDate(f.dueDate), c?c.name:'', STATUS_LABEL[f.status], frDate(f.paidDate), docSplit(f).todo.length ? 'À chiffrer' : docTotal(f).toFixed(2)]);
         });
     const csv = '﻿' + rows.map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(';')).join('\r\n');
     const a = document.createElement('a');
@@ -1109,8 +1232,8 @@ function convertDemandeToDevis(rec){
     const types = demTypes(rec);
     const desc  = (rec['Description du besoin']||'').trim();
     const lines = types.length
-        ? types.map(t=> ({ designation:t, qty:1, unit:'forfait', pu:0 }))
-        : [ { designation:(desc || 'Prestation'), qty:1, unit:'forfait', pu:0 } ];
+        ? types.map(t=> ({ designation:t, qty:1, unit:'forfait', pu:'' }))
+        : [ { designation:(desc || 'Prestation'), qty:1, unit:'forfait', pu:'' } ];
 
     const { number, key, n } = nextNumber('devis');
     pendingNumberKey = { key, n };
@@ -1573,7 +1696,7 @@ function renderClients(){
             ${c.contact?`<p>${esc(c.contact)}</p>`:''}
             ${c.email?`<p>${esc(c.email)}</p>`:''}
             ${c.phone?`<p>${esc(c.phone)}</p>`:''}
-            <div class="cc-stats"><span><b>${docs.filter(d=>d.type==='devis').length}</b> devis</span><span><b>${euro(ca)}</b> facturé</span></div>
+            <div class="cc-stats"><span><b>${docs.filter(d=>d.type==='devis').length}</b> devis</span><span><b>${euro(ca)}${plusTodo(docs.filter(d=>d.type==='facture'))}</b> facturé</span></div>
         </div>`;
     }).join('');
     $$('.client-card', grid).forEach(card=> card.onclick=()=> editClient(card.dataset.edit));
@@ -1708,6 +1831,34 @@ function fillSettings(){
     $('#set-urssafperiod').value=s.urssafPeriod||'Mensuelle'; $('#set-urssafrate').value=s.urssafRate||'';
     $('#set-activitystart').value=s.activityStart||''; $('#set-acreuntil').value=s.acreUntil||'';
     renderLogoPreview(); updateNumPreview(); renderTrash();
+    tariffDraft = structuredClone(s.tariffs); renderTariffs();
+}
+/* Grilles tarifaires : une colonne par application. Rien n'est gardé avant « Enregistrer les réglages ». */
+let tariffDraft = [];
+function renderTariffs(){
+    const fixed = PRESTATIONS.filter(p=> !p.todo);
+    $('#tariffTable').innerHTML = tariffDraft.length ? `
+        <thead><tr><th>Prestation</th>${tariffDraft.map((a,i)=> `<th><input data-app="${i}" value="${esc(a.name)}" placeholder="Nom de l'application" aria-label="Nom de l'application"></th>`).join('')}</tr></thead>
+        <tbody>${fixed.map(p=> `<tr><td>${esc(p.label)} <span class="muted small">€ HT${p.annual ? ' / an, dès la 2e année' : ''}</span></td>${tariffDraft.map((a,i)=>
+            `<td><input type="number" min="0" step="0.01" data-app="${i}" data-price="${p.code}" value="${esc(a.prices[p.code] ?? '')}" placeholder="à chiffrer" aria-label="${esc(p.label + ', ' + a.name)}"></td>`).join('')}</tr>`).join('')}
+            <tr><td></td>${tariffDraft.map((a,i)=> `<td><button class="btn btn-ghost-danger btn-sm" data-drop="${i}">Retirer</button></td>`).join('')}</tr></tbody>` : '';
+    $$('#tariffTable input').forEach(x=> x.oninput = ()=>{ const a = tariffDraft[x.dataset.app]; if(x.dataset.price) a.prices[x.dataset.price] = x.value; else a.name = x.value; });
+    $$('#tariffTable [data-drop]').forEach(b=> b.onclick = ()=>{ tariffDraft.splice(+b.dataset.drop,1); renderTariffs(); });
+}
+/* Fichier « tarifs » : { kind:'tarifs', tariffs:[{ name, prices:{…} }] }. Remplace les grilles, rien d'autre. */
+function importTariffs(data){
+    const list = cleanTariffs(data.tariffs), raw = Array.isArray(data.tariffs) ? data.tariffs : [];
+    // chaque prix doit être là : un nombre positif, ou '' pour « à chiffrer » ; sinon rien n'est remplacé
+    const bad = raw.flatMap(a=> PRESTATIONS.filter(p=> !p.todo).filter(p=>{
+        const v = a?.prices?.[p.code]; return !(v === '' || (typeof v === 'number' && Number.isFinite(v) && v >= 0));
+    }).map(p=> p.label + ' (' + (a?.name || 'sans nom') + ')'));
+    if(!list.length || list.length !== raw.length || bad.length){
+        toast('Fichier de tarifs refusé, rien n\'a changé.' + (bad.length ? ' À corriger : ' + bad.join(', ') + '.' : ''), 'err'); return;
+    }
+    if(!confirm('Remplacer vos grilles tarifaires par : ' + list.map(a=>a.name).join(', ') + ' ?\nVos devis, factures et autres réglages ne changent pas.')) return;
+    list.forEach(a=>{ const old = DB.settings.tariffs.find(x=> x.name===a.name); if(old) a.id = old.id; });
+    DB.settings.tariffs = list;
+    save(); showView('settings'); toast('Grilles tarifaires importées', 'ok');
 }
 function renderLogoPreview(){
     const box = $('#logoPreview');
@@ -1772,6 +1923,7 @@ function updateNumPreview(){
     $('#numPreview').textContent = `${$('#set-devprefix').value||'DEV'}-${y}-001  ·  ${$('#set-facprefix').value||'FAC'}-${y}-001`;
 }
 function saveSettings(){
+    if(tariffDraft.some(a=> !a.name.trim() && Object.values(a.prices).some(v=> !blank(v)))){ toast('Donnez un nom à chaque application des grilles tarifaires.', 'err'); return; }
     const s = DB.settings;
     s.name=$('#set-name').value; s.owner=$('#set-owner').value; s.address=$('#set-address').value;
     s.siret=$('#set-siret').value; s.email=$('#set-email').value; s.phone=$('#set-phone').value;
@@ -1785,6 +1937,7 @@ function saveSettings(){
     s.writeKey=$('#set-writekey').value.trim();
     s.urssafPeriod=$('#set-urssafperiod').value; s.urssafRate=$('#set-urssafrate').value.trim();
     s.activityStart=$('#set-activitystart').value; s.acreUntil=$('#set-acreuntil').value;
+    s.tariffs=cleanTariffs(tariffDraft); tariffDraft=structuredClone(s.tariffs); renderTariffs();
     urssafState=null;               // la périodicité a pu changer : on réinitialise la vue URSSAF
     satCache=null; demCache=null;   // endpoint/clé ont pu changer : on rechargera avis & demandes
     save(); refreshBrand(); toast('Réglages enregistrés', 'ok');
@@ -1852,12 +2005,15 @@ function importData(file){
         try{
             const data = JSON.parse(r.result);
             if(data && data.kind === 'ajout'){ addDossier(data); return; }
+            if(data && data.kind === 'tarifs'){ importTariffs(data); return; }
             if(!data.settings || !Array.isArray(data.documents)) throw 0;
             if(!confirm('Remplacer toutes les données actuelles par cette sauvegarde ?')) return;
             const atts = Array.isArray(data.attachments) ? data.attachments : [];
             delete data.attachments;   // les fichiers vont dans IndexedDB, jamais dans localStorage
+            // une sauvegarde d'avant les grilles tarifaires n'efface pas celles d'aujourd'hui
+            const tariffs = cleanTariffs(Array.isArray(data.settings.tariffs) ? data.settings.tariffs : DB.settings.tariffs);
             DB = data;
-            DB.settings = Object.assign({}, DEFAULTS.settings, DB.settings);
+            DB.settings = Object.assign({}, DEFAULTS.settings, DB.settings, { tariffs });
             DB.settings.counters = DB.settings.counters||{};
             DB.trash = DB.trash||[];
             save(); refreshBrand(); showView('dashboard');
@@ -1969,6 +2125,7 @@ function init(){
     $('#importData').onclick = ()=> $('#importFile').click();
     $('#importFile').onchange = e=>{ if(e.target.files[0]) importData(e.target.files[0]); e.target.value=''; };
     $('#resetData').onclick = resetData;
+    $('#addTariff').onclick = ()=>{ tariffDraft.push({ id:uid('app'), name:'', prices:{} }); renderTariffs(); $(`#tariffTable th input[data-app="${tariffDraft.length-1}"]`).focus(); };
     $('#emptyTrash').onclick = emptyTrash;
 
     // fermeture modales (ferme la modale parente du bouton, quelle qu'elle soit)
